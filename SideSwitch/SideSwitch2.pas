@@ -8,10 +8,10 @@ uses
 
 type
   TfrmSettings = class(TForm)
-    Label1: TLabel;
+    lblKeepShowing: TLabel;
     txtKeepShowing: TEdit;
     udKeepShowing: TUpDown;
-    Label2: TLabel;
+    lblIconHeight: TLabel;
     txtIconHeight: TEdit;
     udIconHeight: TUpDown;
     btnOK: TButton;
@@ -28,7 +28,7 @@ type
     btnClrVisible: TButton;
     panClrMinimized: TPanel;
     btnClrMinimized: TButton;
-    Label3: TLabel;
+    lblIconTimeout: TLabel;
     txtIconTimeout: TEdit;
     udIconTimeout: TUpDown;
     cbSwitchMirrored: TCheckBox;
@@ -45,15 +45,33 @@ type
     cbSpotlight: TCheckBox;
     txtSpotlight: TEdit;
     udSpotlight: TUpDown;
+    PageControl1: TPageControl;
+    tsConf: TTabSheet;
+    tsExGrouping: TTabSheet;
+    panClrExGroup: TPanel;
+    btnClrExGroup: TButton;
+    cbExGroupShellPaths: TCheckBox;
+    cbExGrouping: TCheckBox;
+    lblExGroupPrefixes: TLabel;
+    txtExGroupPrefixes: TMemo;
     procedure btnFontClick(Sender: TObject);
     procedure btnClrMainClick(Sender: TObject);
     procedure btnClrVisibleClick(Sender: TObject);
     procedure btnClrMinimizedClick(Sender: TObject);
+    procedure btnClrExGroupClick(Sender: TObject);
+  protected
+    procedure CreateParams(var Params: TCreateParams); override;
   end;
 
 implementation
 
 {$R *.dfm}
+
+procedure TfrmSettings.CreateParams(var Params: TCreateParams);
+begin
+  inherited;
+  params.WndParent:=GetDesktopWindow;
+end;
 
 procedure TfrmSettings.btnFontClick(Sender: TObject);
 begin
@@ -68,7 +86,7 @@ end;
 
 procedure TfrmSettings.btnClrVisibleClick(Sender: TObject);
 begin
-  ColorDialog1.Color:=panClrVisible.Color;               
+  ColorDialog1.Color:=panClrVisible.Color;
   if ColorDialog1.Execute then panClrVisible.Color:=ColorDialog1.Color;
 end;
 
@@ -76,6 +94,12 @@ procedure TfrmSettings.btnClrMinimizedClick(Sender: TObject);
 begin
   ColorDialog1.Color:=panClrMinimized.Color;
   if ColorDialog1.Execute then panClrMinimized.Color:=ColorDialog1.Color;
+end;
+
+procedure TfrmSettings.btnClrExGroupClick(Sender: TObject);
+begin
+  ColorDialog1.Color:=panClrExGroup.Color;
+  if ColorDialog1.Execute then panClrExGroup.Color:=ColorDialog1.Color;
 end;
 
 end.

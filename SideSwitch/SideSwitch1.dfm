@@ -3,7 +3,7 @@ object frmSideSwitchMain: TfrmSideSwitchMain
   Top = 15
   BorderStyle = bsNone
   Caption = 'SideSwitch'
-  ClientHeight = 100
+  ClientHeight = 200
   ClientWidth = 200
   Color = clFuchsia
   TransparentColor = True
@@ -19,16 +19,16 @@ object frmSideSwitchMain: TfrmSideSwitchMain
   OnMouseDown = FormMouseDown
   OnMouseMove = FormMouseMove
   TextHeight = 16
-  object Timer1: TTimer
+  object tiDisplay: TTimer
     Interval = 100
-    OnTimer = Timer1Timer
+    OnTimer = tiDisplayTimer
     Left = 24
     Top = 8
   end
   object PopupMenu1: TPopupMenu
     OnPopup = PopupMenu1Popup
-    Left = 96
-    Top = 8
+    Left = 24
+    Top = 56
     object Settings1: TMenuItem
       Caption = '&Settings...'
       OnClick = Settings1Click
@@ -44,5 +44,29 @@ object frmSideSwitchMain: TfrmSideSwitchMain
       Caption = 'E&xit'
       OnClick = Exit1Click
     end
+  end
+  object pmExGroup: TPopupMenu
+    OnPopup = pmExGroupPopup
+    Left = 24
+    Top = 104
+    object Removewindowfromgroup1: TMenuItem
+      Caption = 'Remove &window from group'
+      OnClick = Removewindowfromgroup1Click
+    end
+    object Updategroupwindowposition1: TMenuItem
+      Caption = '&Update group window position'
+      OnClick = Updategroupwindowposition1Click
+    end
+    object Removegroup1: TMenuItem
+      Caption = '&Remove group'
+      OnClick = Removegroup1Click
+    end
+  end
+  object tiExGroup: TTimer
+    Enabled = False
+    Interval = 250
+    OnTimer = tiExGroupTimer
+    Left = 24
+    Top = 152
   end
 end

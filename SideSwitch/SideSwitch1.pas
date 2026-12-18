@@ -6,15 +6,23 @@ uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
   Dialogs, StdCtrls, ExtCtrls, Menus;
 
+const
+  WM_DetectSwitch = WM_USER+1;
+
 type
   TfrmSideSwitchMain = class(TForm)
-    Timer1: TTimer;
+    tiDisplay: TTimer;
     PopupMenu1: TPopupMenu;
     Exit1: TMenuItem;
     Settings1: TMenuItem;
     N1: TMenuItem;
     NewBlack1: TMenuItem;
-    procedure Timer1Timer(Sender: TObject);
+    pmExGroup: TPopupMenu;
+    Removewindowfromgroup1: TMenuItem;
+    Removegroup1: TMenuItem;
+    tiExGroup: TTimer;
+    Updategroupwindowposition1: TMenuItem;
+    procedure tiDisplayTimer(Sender: TObject);
     procedure btnSwitchClick(Sender: TObject);
     procedure FormMouseMove(Sender: TObject; Shift: TShiftState; X,
       Y: Integer);
@@ -26,6 +34,15 @@ type
     procedure btnHideClick(Sender: TObject);
     procedure PopupMenu1Popup(Sender: TObject);
     procedure NewBlack1Click(Sender: TObject);
+    procedure lblListClick(Sender: TObject);
+    procedure Removewindowfromgroup1Click(Sender: TObject);
+    procedure Removegroup1Click(Sender: TObject);
+    procedure pmExGroupPopup(Sender: TObject);
+    procedure lblDisplayClick(Sender: TObject);
+    procedure lblDisplayMouseMove(Sender: TObject; Shift: TShiftState; X,
+      Y: Integer);
+    procedure tiExGroupTimer(Sender: TObject);
+    procedure Updategroupwindowposition1Click(Sender: TObject);
   private
     FMutex:THandle;
     FHideTC:cardinal;
@@ -39,15 +56,39 @@ type
     FAppListCount,FCanvasWidth,FCanvasHeight,FListY,FCCounter:integer;
     FActivateTop,FActivateLeft,FActivateBottom,FActivateRight,FActivateHoldCtrl,
     FIsListing,FListUpsideDown,FSwitchMirrored,FSpotlight,
-    FTaskBarNixTopMost,FShowClock,FShowTestButton,
-    FShowAll,FShowFullInfo,FDrawNext,FAppMini:boolean;
+    FTaskBarNixTopMost,FShowClock,FShowTestButton,FShowAll,FShowFullInfo,
+    FExGroup,FExGroupShellPaths,FDrawNext,FAppMini,FFirstShow:boolean;
     FClockDTF:string;
     FListSkip,FTaskBarHIcon,FAppHandle1,FAppHandle2:THandle;
     FKeepShowingMS,FIconTimeoutMS:cardinal;
     FBorderMargin,FIconHeight,FShowVisible,FShowMinimized,FSpotlightPx:integer;
-    FColorMain,FColorVisible,FColorMinimized:TColor;
+    FColorMain,FColorVisible,FColorMinimized,FExGroupColor:TColor;
     FDesktopRect,FMonitorRect:TRect;
     FBlackForms:array of TForm;
+
+    //Explorer Windows Grouping
+    FGroups:array of record
+      wp:TWindowPlacement;
+    end;
+    FGroupsSize,FGroupsIndex:integer;
+    FHandles:array of record
+      h:THandle;
+      g:integer;
+      p:string;
+      t:integer;
+    end;
+    FHandlesSize,FHandlesIndex,FHandlesTouched:integer;
+    FLabels:array of record
+      val:integer;
+      lbl:TLabel;
+    end;
+    FExGroupPrefixes:TStringList;
+    FLabelsSize,FLabelsIndex:integer;
+    FHookSwitch,FHookMoveSize,FHookClose:THandle;
+    FHotHandle:THandle;
+    FHotGroup,FHotWidth,FDropTimeout,FDropGroup:integer;
+    FHotDropped,FDropAuto:boolean;
+
     function WindowOnMonitor(h:THandle):boolean;
     function ListWindow(h: HWND): boolean;
     function ClearWindow(h: HWND): boolean;
@@ -55,12 +96,24 @@ type
     procedure SwitchWindow(h: THandle);
     procedure TestListWindows;
     procedure BlackClose(Sender: TObject);
+
+    procedure DetectSwitch(hwnd:THandle);
+    procedure DetectClose(hwnd:THandle);
+    function GroupName(gi:integer;h1:THandle):string;
+    procedure SetLabel(li,Value:integer;const Display:string);
+    function LookupHandle(h:THandle):integer;
+    procedure UpdateLastKnownPaths;
+    procedure DropDown;
+    procedure ResetDropDown(AllowAutoDrop:boolean);
+    procedure ExGroupInitialize;
+    procedure CheckExGroup(h: HWND; var x: integer);
   protected
     procedure CreateParams(var Params: TCreateParams); override;
     procedure DoCreate; override;
     procedure DoDestroy; override;
     procedure DoShow; override;
     procedure WMDisplayChange(var Msg: TWMDisplayChange); message WM_DISPLAYCHANGE;
+    procedure WMDetectSwitch(var Msg: TMessage); message WM_DetectSwitch;
   end;
 
 var
@@ -71,26 +124,17 @@ function GetShellWindow: HWND; stdcall;
 
 implementation
 
-uses Types, SideSwitch2, Registry, SideSwitch3;
+uses Types, SideSwitch2, Registry, SideSwitch3, SideSwitch4, ActiveX,
+  Shell32_TLB;
 
 {$R *.dfm}
 
 {$WARN SYMBOL_PLATFORM OFF}
 
+var
+  xShell: Shell;
+
 { TfrmSideSwitchMain }
-
-procedure TfrmSideSwitchMain.CreateParams(var Params: TCreateParams);
-begin
-  inherited;
-  Params.ExStyle:=Params.ExStyle or WS_EX_NOACTIVATE;
-  Params.WndParent:=GetDesktopWindow;
-end;
-
-procedure TfrmSideSwitchMain.DoDestroy;
-begin
-  inherited;
-  if FMutex<>0 then CloseHandle(FMutex);
-end;
 
 const
   ShowItsMonitor=0;
@@ -116,7 +160,14 @@ const
   Default_ClockDTF=' ddd d/m hh:nn ';
   Default_Spotlight=true;
   Default_SpotlightPx=120;
+  Default_ExGroupColor=$00CCFF;//see frmExList
   ICON_SMALL2=2;//since winXP
+
+  DisplaySlotY=20;
+  DisplayHeight=18;
+  DisplayMarginY=2;
+  DisplayWidthMaximized=400;
+  AutoRollUpTimerCount=6;//see also Timer1.Interval
 
 function InternalGetWindowText; external user32 name 'InternalGetWindowText';
 function GetShellWindow; external user32 name 'GetShellWindow';
@@ -136,7 +187,7 @@ begin
   Result:=frmSideSwitchMain.TestWindow(h);
 end;
 
-procedure TfrmSideSwitchMain.Timer1Timer(Sender: TObject);
+procedure TfrmSideSwitchMain.tiDisplayTimer(Sender: TObject);
 var
   i,h,mw4,mh4:integer;
   m:TMonitor;
@@ -321,7 +372,7 @@ begin
             p.X+FSpotlightPx,p.Y+FSpotlightPx);
           SelectClipRgn(FRender2.Canvas.Handle,q);
           BitBlt(FRender2.Canvas.Handle,0,0,FCanvasWidth,FCanvasHeight,FCanvas.Handle,0,0,SRCCOPY);
-          SelectClipRgn(Canvas.Handle,0);
+          SelectClipRgn(FRender2.Canvas.Handle,0);
           DeleteObject(q);
           BitBlt(Canvas.Handle,0,0,FCanvasWidth,FCanvasHeight,FRender2.Canvas.Handle,0,0,SRCCOPY);
          end
@@ -395,12 +446,48 @@ begin
    end;
 end;
 
+procedure TfrmSideSwitchMain.CheckExGroup(h:HWND;var x:integer);
+var
+  i,g,n:integer;
+  ts:TSize;
+  s:string;
+begin
+  i:=0;
+  while (i<FHandlesIndex) and (FHandles[i].h<>h) do inc(i);
+  if i<FHandlesIndex then
+   begin
+
+    g:=FHandles[i].g;
+    n:=1;
+    i:=0;
+    while (i<FHandlesIndex) and (FHandles[i].h<>h) do
+     begin
+      if FHandles[i].g=g then inc(n);
+      inc(i);
+     end;
+
+    if g<FExGroupPrefixes.Count then
+      s:=Format('%s%d',[FExGroupPrefixes[g],n])
+    else
+      s:=Format('%d:%d',[g+1,n]);
+    ts:=FCanvas.TextExtent(s);
+    FCanvas.Brush.Color:=FExGroupColor;
+    FCanvas.TextRect(Rect(
+      FIconHeight+x-2,FListY,
+      FIconHeight+x+ts.cx+8,FListY+FIconHeight),
+      FIconHeight+x+4,FListY,s);
+
+    inc(x,ts.cx);
+    inc(x,10);
+   end;
+end;
+
 function TfrmSideSwitchMain.ListWindow(h:HWND):boolean;
 var
   hp,hx:THandle;
   s:WideString;
   b,l,IsBlack:boolean;
-  x,i:integer;
+  x,x1,i:integer;
   wp:TWindowPlacement;
   BlackColor:TColor;
 begin
@@ -471,7 +558,7 @@ begin
          end
         else
          begin
-         
+
           if FShowAll and FShowFullInfo then
            begin
             SetLength(s,GetClassNameW(h,PWideChar(s),1023));
@@ -486,35 +573,43 @@ begin
            end
           else
             SetLength(s,InternalGetWindowText(h,PWideChar(s),1023));
+
+          FCanvas.Brush.Color:=clRed;
+          FCanvas.FillRect(Rect(x+2,FListY-1,x+4,FListY+FIconHeight+1));
+
+          x1:=x;
+
+          if FExGroup then CheckExGroup(h,x);
+          inc(x,FIconHeight);
+
           if b then
             FCanvas.Brush.Color:=FColorMinimized
           else
             FCanvas.Brush.Color:=FColorVisible;
           FCanvas.TextRect(Rect(
-            FIconHeight+x-2,FListY,
-            FIconHeight+x+10+FCanvas.TextWidth(s),FListY+FIconHeight),
-            FIconHeight+x+4,FListY,s);
-          FCanvas.Brush.Color:=clRed;
-          FCanvas.FillRect(Rect(x+2,FListY-1,x+4,FListY+FIconHeight+1));
+            x-2,FListY,
+            x+10+FCanvas.TextWidth(s),FListY+FIconHeight),
+            x+4,FListY,s);
 
+          x:=x1;
           hx:=0;//default
           if FIconHeight<=24 then
            begin
-            if hx=0 then if SendMessageTimeout(h,WM_GETICON,ICON_SMALL2,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,@hx)=0 then hx:=0;
-            if hx=0 then if SendMessageTimeout(h,WM_GETICON,ICON_SMALL,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,@hx)=0 then hx:=0;
+            if hx=0 then if SendMessageTimeout(h,WM_GETICON,ICON_SMALL2,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,PDWORD_PTR(@hx))=0 then hx:=0;
+            if hx=0 then if SendMessageTimeout(h,WM_GETICON,ICON_SMALL,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,PDWORD_PTR(@hx))=0 then hx:=0;
             if hx=0 then hx:=GetClassLong(h,GCL_HICONSM);
            end;
-          if hx=0 then if SendMessageTimeout(h,WM_GETICON,ICON_BIG,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,@hx)=0 then hx:=0;
+          if hx=0 then if SendMessageTimeout(h,WM_GETICON,ICON_BIG,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,PDWORD_PTR(@hx))=0 then hx:=0;
           if hx=0 then hx:=GetClassLong(h,GCL_HICON);
           if (hx=0) and (hp<>0) then
            begin
             if FIconHeight<=24 then
              begin
-              if hx=0 then if SendMessageTimeout(hp,WM_GETICON,ICON_SMALL2,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,@hx)=0 then hx:=0;
-              if hx=0 then if SendMessageTimeout(hp,WM_GETICON,ICON_SMALL,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,@hx)=0 then hx:=0;
+              if hx=0 then if SendMessageTimeout(hp,WM_GETICON,ICON_SMALL2,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,PDWORD_PTR(@hx))=0 then hx:=0;
+              if hx=0 then if SendMessageTimeout(hp,WM_GETICON,ICON_SMALL,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,PDWORD_PTR(@hx))=0 then hx:=0;
               if hx=0 then hx:=GetClassLong(hp,GCL_HICONSM);
              end;
-            if hx=0 then if SendMessageTimeout(hp,WM_GETICON,ICON_BIG,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,@hx)=0 then hx:=0;
+            if hx=0 then if SendMessageTimeout(hp,WM_GETICON,ICON_BIG,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,PDWORD_PTR(@hx))=0 then hx:=0;
             if hx=0 then hx:=GetClassLong(hp,GCL_HICON);
            end;
           if hx=0 then
@@ -544,7 +639,7 @@ begin
           //if hx=0 then default?
           DrawIconEx(FCanvas.Handle,x,FListY,hx,FIconHeight,FIconHeight,0,0,DI_NORMAL);
          end;
-         
+
         SetLength(FAppList,FAppListCount+1);
         FAppList[FAppListCount].h:=h;
         FAppList[FAppListCount].y:=FListY;
@@ -630,13 +725,16 @@ procedure TfrmSideSwitchMain.FormMouseDown(Sender: TObject;
   Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 var
   i:integer;
+  h:THandle;
 begin
   if Button=mbLeft then
    begin
     i:=0;
     while (i<Length(FAppList)) and not((Y>=FAppList[i].y) and (Y<FAppList[i].y+FIconHeight+2)) do inc(i);
     if (i<Length(FAppList)) then
-      if FAppList[i].h=0 then
+     begin
+       h:=FAppList[i].h;
+      if h=0 then
         case X div (FIconHeight*6) of
           0:btnHideClick(Sender);
           1:btnClearClick(Sender);
@@ -653,39 +751,42 @@ begin
       else
         case X div (Font.Size*7 div 3) of
           0://min/restore
-            if IsIconic(FAppList[i].h) then
+            if IsIconic(h) then
              begin
-              ShowWindow(FAppList[i].h,SW_RESTORE);
-              if FShowMinimized=ShowAllMonitorsSwitch then SwitchWindow(FAppList[i].h);
+              ShowWindow(h,SW_RESTORE);
+              if FShowMinimized=ShowAllMonitorsSwitch then SwitchWindow(h);
               FCanvas.Brush.Color:=FColorVisible;
               FCanvas.TextOut(0,FAppList[i].y,Glyph_Minimize);
              end
             else
              begin
-              ShowWindow(FAppList[i].h,SW_MINIMIZE);
+              ShowWindow(h,SW_MINIMIZE);
               FCanvas.Brush.Color:=FColorMinimized;
               FCanvas.TextOut(0,FAppList[i].y,Glyph_Restore);
              end;
           1://close
            begin
             if (GetKeyState(VK_CONTROL) and $80)<>0 then
-              PostMessage(FAppList[i].h,WM_QUIT,0,0)
+              PostMessage(h,WM_QUIT,0,0)
             else
-              PostMessage(FAppList[i].h,WM_CLOSE,0,0);
+              PostMessage(h,WM_CLOSE,0,0);
             FCanvas.Brush.Color:=Color;
             FCanvas.FillRect(Rect(0,FAppList[i].y,Width,FAppList[i].y+FIconHeight+1));
            end;
           else
            begin
-            if IsIconic(FAppList[i].h) then
+            if IsIconic(h) then
              begin
-              ShowWindow(FAppList[i].h,SW_RESTORE);
+              ShowWindow(h,SW_RESTORE);
               if (FShowMinimized=ShowAllMonitorsSwitch) or (FShowFullInfo) then
-                SwitchWindow(FAppList[i].h);
+                SwitchWindow(h);
              end;
-            SetForegroundWindow(FAppList[i].h);
+            SetForegroundWindow(h);
+            if FExGroup then //and GetClassNameW(h)='CabinetWClass'?
+              DetectSwitch(h);
            end;
         end;
+     end;
    end;
 end;
 
@@ -700,7 +801,7 @@ end;
 function TfrmSideSwitchMain.ClearWindow(h:HWND):boolean;
 var
   hp:THandle;
-  p:cardinal;
+  p:NativeUInt;
   wp:TWindowPlacement;
   b:boolean;
 begin
@@ -719,8 +820,8 @@ begin
         and (wp.rcNormalPosition.Top=0));
     if b then
      begin
-      GetWindowThreadProcessId(h,p);
-      SendMessageTimeout(h,WM_SYSCOMMAND,SC_MINIMIZE,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,@p);
+      GetWindowThreadProcessId(h,@p);
+      SendMessageTimeout(h,WM_SYSCOMMAND,SC_MINIMIZE,0,SMTO_ABORTIFHUNG,FIconTimeoutMS,PDWORD_PTR(@p));
      end;
    end;
   Result:=true;
@@ -731,12 +832,11 @@ begin
   Close;
 end;
 
-procedure TfrmSideSwitchMain.DoShow;
+procedure TfrmSideSwitchMain.CreateParams(var Params: TCreateParams);
 begin
   inherited;
-  ShowWindow(Application.Handle,SW_HIDE);
-  FHideTC:=GetTickCount;
-  FTaskbarHIcon:=LoadIcon(LoadLibraryEx('shell32.dll',0,$22),PChar(integer(40)));
+  Params.ExStyle:=Params.ExStyle or WS_EX_NOACTIVATE;
+  Params.WndParent:=GetDesktopWindow;
 end;
 
 procedure TfrmSideSwitchMain.DoCreate;
@@ -748,10 +848,13 @@ begin
   FMutex:=CreateMutex(nil,false,'SideSwitch_SingleInstance');
   if (FMutex=0) or (GetLastError=ERROR_ALREADY_EXISTS) then
    begin
-    MessageBox(GetDesktopWindow,'An instance of SideSwitch is already running.'#13#10'Move the mouse pointer to the edges of the screen to see a list of windows on that monitor.',
+    MessageBox(GetDesktopWindow,'An instance of SideSwitch is already running.'#13#10+
+      'Move the mouse pointer to the edges of the screen to see a list of windows on that monitor.',
       'SideSwitch',MB_ICONINFORMATION or MB_OK or MB_SYSTEMMODAL);
     PostQuitMessage(1);
+    Exit;
    end;
+  //defaults
   FKeepShowingMS:=Default_KeepShowingMS;
   FIconTimeoutMS:=Default_IconTimeoutMS;
   FBorderMargin:=Default_BorderMargin;
@@ -774,6 +877,10 @@ begin
   FActivateLeft:=true;
   FActivateRight:=true;
   FActivateBottom:=true;
+  FExGroup:=false;
+  FExGroupShellPaths:=true;
+  FExGroupColor:=Default_ExGroupColor;
+  FExGroupPrefixes:=TStringList.Create;
   with TRegistry.Create do
    begin
     try
@@ -806,6 +913,10 @@ begin
         FClockDTF:=ReadString('ClockDTF');
         FSpotlight:=ReadBool('Spotlight');
         FSpotlightPx:=ReadInteger('SpotlightPx');
+        FExGroup:=ReadBool('ExGrouping');
+        FExGroupColor:=ReadInteger('ExGroupColor');
+        FExGroupShellPaths:=ReadBool('ExGroupShellPaths');
+        FExGroupPrefixes.AddStrings(ReadMultiString('ExGroupPrefixes'));
         CloseKey;
        end;
     except
@@ -821,6 +932,105 @@ begin
   FRender2.Canvas.Brush.Color:=Color;
   FRender2.Canvas.Font.Assign(Font);
   FRender2.PixelFormat:=pf32bit;//TODO copy from screen canvas?
+
+  FTaskbarHIcon:=LoadIcon(LoadLibraryEx('shell32.dll',0,$22),PChar(integer(40)));
+
+  xShell:=nil;
+  FGroupsSize:=0;
+  FGroupsIndex:=0;
+  FHandlesSize:=0;
+  FHandlesIndex:=0;
+  FHandlesTouched:=0;//GetTickCount?
+  FHotHandle:=0;
+  FHotGroup:=-1;
+  FHotDropped:=false;
+  FDropAuto:=true;
+
+  ExGroupInitialize;
+  FFirstShow:=true
+end;
+
+procedure TfrmSideSwitchMain.DoShow;
+begin
+  inherited;
+  ShowWindow(Application.Handle,SW_HIDE);
+  FHideTC:=GetTickCount;
+
+  if FFirstShow then
+   begin
+    frmExList.Color:=FExGroupColor;
+    frmExList.Font.Assign(Font);
+    frmExList.PopupMenu:=pmExGroup;
+    frmExList.lblDisplay.OnClick:=lblDisplayClick;
+    frmExList.lblDisplay.OnMouseMove:=lblDisplayMouseMove;
+    frmExList.lblDisplay.PopupMenu:=pmExGroup;
+    FFirstShow:=false;
+   end;
+end;
+
+procedure TfrmSideSwitchMain.DoDestroy;
+begin
+  inherited;
+  if FMutex<>0 then CloseHandle(FMutex);
+  FExGroupPrefixes.Free;
+end;
+
+procedure wDetectSwitch(hWinEventHook:THandle;event:DWORD;hwnd:HWND;
+  idObject:integer;idChild:integer;idEventThread:DWORD;dwmsEventTime:DWORD); stdcall;
+begin
+  frmSideSwitchMain.DetectSwitch(hwnd);
+end;
+
+procedure wDetectMoveSize(hWinEventHook:THandle;event:DWORD;hwnd:HWND;
+  idObject:integer;idChild:integer;idEventThread:DWORD;dwmsEventTime:DWORD); stdcall;
+begin
+  frmSideSwitchMain.FHotHandle:=0;//force update
+  frmSideSwitchMain.DetectSwitch(hwnd);
+end;
+
+procedure wDetectClose(hWinEventHook:THandle;event:DWORD;hwnd:HWND;
+  idObject:integer;idChild:integer;idEventThread:DWORD;dwmsEventTime:DWORD); stdcall;
+begin
+  if idObject=OBJID_WINDOW then
+    frmSideSwitchMain.DetectClose(hwnd);
+end;
+
+procedure TfrmSideSwitchMain.ExGroupInitialize;
+begin
+  if FExGroup then
+   begin
+    if FExGroupShellPaths and (xShell=nil) then
+     begin
+      OleInitialize(nil);
+      xShell:=CoShell.Create;
+     end;
+    if FHookSwitch=0 then
+     begin
+      FHookSwitch:=
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,0,
+          wDetectSwitch,0,0,WINEVENT_OUTOFCONTEXT);
+      FHookMoveSize:=
+        SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND,EVENT_SYSTEM_MOVESIZEEND,0,
+          wDetectMoveSize,0,0,WINEVENT_OUTOFCONTEXT);
+      FHookClose:=
+        SetWinEventHook(EVENT_OBJECT_DESTROY,EVENT_OBJECT_DESTROY,0,
+          wDetectClose,0,0,WINEVENT_OUTOFCONTEXT);
+     end;
+    UpdateLastKnownPaths;
+   end
+  else
+   begin
+    xShell:=nil;
+    if FHookSwitch<>0 then
+     begin
+      UnhookWinEvent(FHookSwitch);
+      UnhookWinEvent(FHookMoveSize);
+      UnhookWinEvent(FHookClose);
+      FHookSwitch:=0;
+      FHookMoveSize:=0;
+      FHookClose:=0;
+     end;
+   end;
 end;
 
 procedure TfrmSideSwitchMain.Settings1Click(Sender: TObject);
@@ -849,6 +1059,13 @@ begin
       txtClock.Text:=FClockDTF;
       cbSpotlight.Checked:=FSpotlight;
       udSpotlight.Position:=FSpotlightPx;
+
+      cbExGrouping.Checked:=FExGroup;
+      panClrExGroup.Color:=FExGroupColor;
+      cbExGroupShellPaths.Checked:=FExGroupShellPaths;
+      txtExGroupPrefixes.Lines.Clear;
+      txtExGroupPrefixes.Lines.AddStrings(FExGroupPrefixes);
+
       r:=TRegistry.Create;
       try
         //r.RootKey:=HKEY_CURRENT_USER;//assert default
@@ -883,6 +1100,12 @@ begin
         FClockDTF:=txtClock.Text;
         FSpotlight:=cbSpotlight.Checked;
         FSpotlightPx:=udSpotlight.Position;
+        FExGroup:=cbExGrouping.Checked;
+        FExGroupColor:=panClrExGroup.Color;
+        FExGroupShellPaths:=cbExGroupShellPaths.Checked;
+        FExGroupPrefixes.Assign(txtExGroupPrefixes.Lines);
+        frmExList.Color:=FExGroupColor;
+        frmExList.Font.Assign(Self.Font);
         r:=TRegistry.Create;
         try
           //r.RootKey:=HKEY_CURRENT_USER;//assert default
@@ -912,6 +1135,10 @@ begin
           r.WriteString('ClockDTF',FClockDTF);
           r.WriteBool('Spotlight',FSpotlight);
           r.WriteInteger('SpotlightPx',FSpotlightPx);
+          r.WriteBool('ExGrouping',FExGroup);
+          r.WriteInteger('ExGroupColor',FExGroupColor);
+          r.WriteBool('ExGroupShellPaths',FExGroupShellPaths);
+          r.WriteMultiString('ExGroupPrefixes',FExGroupPrefixes.ToStringArray);
           r.CloseKey;
           r.OpenKey('\Software\Microsoft\Windows\CurrentVersion\Run',true);
           if cbSessionBoot.Checked then
@@ -922,6 +1149,9 @@ begin
         finally
           r.Free;
         end;
+
+        ExGroupInitialize;
+
        end;
     finally
       Free;
@@ -986,7 +1216,9 @@ begin
     SetLength(u,1024);
     SetLength(u,GetClassNameW(h,PWideChar(u),1023));
     if GetWindowPlacement(h,@wp) and GetWindowRect(h,r) then
-      gTestList:=Format('%s%.8x %.8x %.2x %.2x %.6d (%.6d,%.6d %.6d,%.6d) (%.6d,%.6d %.6d,%.6d) %s [%s] %s'#13#10,[gTestList,
+      gTestList:=Format(
+        '%s%.8x %.8x %.2x %.2x %.6d (%.6d,%.6d %.6d,%.6d) (%.6d,%.6d %.6d,%.6d) %s [%s] %s'#13#10,
+        [gTestList,
         h,
         hp,
         wp.flags,
@@ -1033,6 +1265,420 @@ begin
   i:=0;
   while (i<l) and (FBlackForms[i]<>Sender) do inc(i);
   if i<l then FBlackForms[i]:=nil;
+end;
+
+procedure TfrmSideSwitchMain.pmExGroupPopup(Sender: TObject);
+begin
+  FDropGroup:=FHotGroup;
+  Removewindowfromgroup1.Enabled:=(FHotGroup<>-1) and (FHotHandle<>0);
+  Removegroup1.Enabled:=FHotGroup<>-1;
+end;
+
+procedure TfrmSideSwitchMain.DetectSwitch(hwnd: THandle);
+var
+  hi,x,y:integer;
+  wp:TWindowPlacement;
+  s:array[0..MAX_PATH] of WideChar;
+  wn:PWideChar;
+begin
+  //TODO: GetWindowPlacement and detect/update groups
+  if (hwnd<>FHotHandle) and (hwnd<>frmExList.Handle) then
+   begin
+    wn:=@s[0];
+    GetClassNameW(hwnd,wn,MAX_PATH);
+    if (wn='CabinetWClass') and GetWindowPlacement(hwnd,@wp) then
+     begin
+
+      //known handle?
+      hi:=LookupHandle(hwnd);
+      FHotHandle:=hwnd;
+      FDropAuto:=true;
+      if hi=FHandlesIndex then
+       begin
+        FHotGroup:=-1;
+        frmExList.lblDisplay.Caption:='(click here to add to a group)';
+       end
+      else
+       begin
+        FHotGroup:=FHandles[hi].g;
+        //TODO: update FGroups[FHotGroup].wp?
+        UpdateLastKnownPaths;//TODO: only once every X seconds?
+        frmExList.lblDisplay.Caption:=GroupName(FHotGroup,hwnd);
+       end;
+
+      //update display
+      if wp.showCmd=SW_SHOWMAXIMIZED then
+       begin
+        GetWindowRect(hwnd,wp.rcNormalPosition);
+        FHotWidth:=DisplayWidthMaximized;
+        frmExList.SetBounds(
+          wp.rcNormalPosition.Right-DisplayWidthMaximized-32,
+          wp.rcNormalPosition.Top+32,
+          FHotWidth,DisplaySlotY);
+       end
+      else
+       begin
+        FHotWidth:=wp.rcNormalPosition.Right-wp.rcNormalPosition.Left-152;
+        if FHotWidth<120 then FHotWidth:=120;
+        x:=wp.rcNormalPosition.Left+8;
+        y:=wp.rcNormalPosition.Top-DisplaySlotY-DisplayMarginY;
+        if y<-3 then
+         begin
+          y:=-3;
+          FHotWidth:=FHotWidth div 2;
+          inc(x,FHotWidth);
+         end;
+        frmExList.SetBounds(x,y,FHotWidth,DisplaySlotY);
+       end;
+      frmExList.lblDisplay.SetBounds(2,2,FHotWidth-4,DisplayHeight);
+      if not frmExList.Visible then
+       begin
+        frmExList.Show;
+        ShowWindow(Application.Handle,SW_HIDE);
+       end;
+      FHotDropped:=false;
+
+     end
+    else
+     begin
+      frmExList.Hide;
+      FHotHandle:=0;
+      FHotGroup:=-1;
+     end;
+   end;
+end;
+
+procedure TfrmSideSwitchMain.DetectClose(hwnd: THandle);
+var
+  hi:integer;
+begin
+  //assert FHotHandle<>0
+  hi:=LookupHandle(hwnd);
+  if hi<FHandlesIndex then
+   begin
+    FHandles[hi].h:=0;
+    FHandles[hi].g:=-1;
+    FHandles[hi].p:='';
+    FHotHandle:=0;//force update
+    PostMessage(Handle,WM_DetectSwitch,0,0);
+   end;
+end;
+
+function TfrmSideSwitchMain.GroupName(gi: integer; h1: THandle): string;
+var
+  hi,c,n:integer;
+begin
+  c:=0;
+  n:=0;
+  Result:='';
+  for hi:=0 to FHandlesIndex-1 do
+    if FHandles[hi].g=gi then
+     begin
+      Result:=Result+'  '+FHandles[hi].p;
+      inc(c);
+      if (h1<>0) and (h1=FHandles[hi].h) then n:=c;
+     end;
+  if h1=0 then
+    Result:='#'+IntToStr(c)+Result
+  else
+    Result:='['+IntToStr(n)+'/'+IntToStr(c)+']'+Result;
+end;
+
+procedure TfrmSideSwitchMain.tiExGroupTimer(Sender: TObject);
+var
+  p:TPoint;
+begin
+  if FHotDropped then
+   begin
+    p:=frmExList.ScreenToClient(Mouse.CursorPos);
+    if (p.X<0) or (p.Y<0) or
+      (p.X>frmExList.ClientWidth) or (p.Y>frmExList.ClientHeight) then
+     begin
+      inc(FDropTimeout);
+      if FDropTimeout>=AutoRollUpTimerCount then
+        ResetDropDown(true);
+     end
+    else
+      FDropTimeout:=0;
+   end;
+end;
+
+procedure TfrmSideSwitchMain.lblListClick(Sender: TObject);
+var
+  gi,hi:integer;
+  h:THandle;
+begin
+  if FHotGroup=-1 then
+   begin
+    gi:=(Sender as TLabel).Tag;
+{
+    hi:=LookupHandle(FHotHandle);
+    if hi=FHandlesIndex then //assert hi=FHandlesIndex
+}
+     begin
+      if FHandlesIndex=FHandlesSize then
+       begin
+        inc(FHandlesSize,32);//grow step
+        SetLength(FHandles,FHandlesSize);
+       end;
+      FHandles[FHandlesIndex].h:=FHotHandle;
+      FHandles[FHandlesIndex].g:=gi;
+      FHandles[FHandlesIndex].p:='...';//see UpdateLastKnownPaths
+      FHandles[FHandlesIndex].t:=FHandlesTouched-1;
+      inc(FHandlesIndex);
+     end;
+
+    //add to group
+    if gi=FGroupsIndex then
+     begin
+      //new group
+      if FGroupsIndex=FGroupsSize then
+       begin
+        inc(FGroupsSize,4);//grow step
+        SetLength(FGroups,FGroupsSize);
+       end;
+      //FGroups[gi].?
+      GetWindowPlacement(FHotHandle,@FGroups[gi].wp);
+      inc(FGroupsIndex);
+     end
+    else
+     begin
+      //existing group
+
+      SetWindowPlacement(FHotHandle,@FGroups[gi].wp);
+
+     end;
+    //FHandles[hi].g:=gi;//see above!
+
+    //force update display
+    FHotHandle:=0;
+    PostMessage(Handle,WM_DetectSwitch,0,0);
+   end
+  else
+   begin
+    gi:=FHotGroup;
+    hi:=FLabels[(Sender as TLabel).Tag].val;
+    ResetDropdown(true);
+
+    //switch to window
+    h:=FHandles[hi].h;
+    SetForegroundWindow(h);
+    SetWindowPlacement(h,@FGroups[gi].wp);//?
+
+   end;
+end;
+
+procedure TfrmSideSwitchMain.lblDisplayClick(Sender: TObject);
+begin
+  if FHotDropped then
+   begin
+    ResetDropDown(false);
+    PostMessage(Handle,WM_DetectSwitch,0,0);
+   end
+  else
+    DropDown;
+end;
+
+procedure TfrmSideSwitchMain.lblDisplayMouseMove(Sender: TObject;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if FDropAuto and not(FHotDropped) then DropDown;
+end;
+
+procedure TfrmSideSwitchMain.SetLabel(li, Value: integer;
+  const Display: string);
+var
+  lbl:TLabel;
+begin
+  //assert li<=FLabelsIndex
+  if li=FLabelsIndex then
+   begin
+    if FLabelsIndex=FLabelsSize then
+     begin
+      inc(FLabelsSize,32);//grow step
+      SetLength(FLabels,FLabelsSize);
+     end;
+    lbl:=TLabel.Create(frmExList);
+    lbl.AutoSize:=false;
+    lbl.ShowAccelChar:=false;
+    lbl.PopupMenu:=pmExGroup;
+    lbl.Tag:=FLabelsIndex;
+    lbl.OnClick:=lblListClick;
+    lbl.Parent:=frmExList;
+    FLabels[FLabelsIndex].lbl:=lbl;
+    inc(FLabelsIndex);
+   end;
+  FLabels[li].val:=Value;
+  FLabels[li].lbl.Caption:=Display;
+  FLabels[li].lbl.SetBounds(2,li*20+22,FHotWidth-4,18);
+end;
+
+function TfrmSideSwitchMain.LookupHandle(h: THandle): integer;
+begin
+  //TODO: AB-lookup... store sorted...
+  Result:=0;
+  while (Result<FHandlesIndex) and (FHandles[Result].h<>h) do inc(Result);
+end;
+
+procedure TfrmSideSwitchMain.UpdateLastKnownPaths;
+const
+  sSize=1024;
+var
+  wl,w:OleVariant;
+  i,hi:integer;
+  s:array[0..sSize] of WideChar;
+  DoCleanup:boolean;
+begin
+  inc(FHandlesTouched);//FHandlesTouched:=GetTickCount?
+  if FExGroupShellPaths then
+   begin
+
+    if xShell=nil then xShell:=CoShell.Create;
+    DoCleanup:=true;
+    try
+      wl:=xShell.Windows;//TODO: find out which interface!
+      for i:=0 to wl.Count-1 do
+       begin
+        w:=wl.Item(i);
+        hi:=LookupHandle(w.HWND);
+        if hi<FHandlesIndex then
+         begin
+          //TODO: replace with explicit interface calls! (ShDocVW?)
+          FHandles[hi].p:=w.Document.Folder.Self.Path;
+          FHandles[hi].t:=FHandlesTouched;
+         end;
+       end;
+    except
+      //ignore pointer errors
+      //FShell:=nil//?
+      DoCleanup:=false;
+    end;
+
+   end
+  else
+   begin
+
+    DoCleanup:=false;
+    for hi:=0 to FHandlesIndex-1 do
+      if FHandles[hi].h<>0 then
+        if InternalGetWindowText(FHandles[hi].h,@s[0],sSize-1)<>0 then
+         begin
+          FHandles[hi].p:=s;
+          FHandles[hi].t:=FHandlesTouched;
+          DoCleanup:=true;
+         end;
+
+   end;
+  if DoCleanup then
+    for hi:=0 to FHandlesIndex-1 do
+      if FHandles[hi].t<>FHandlesTouched then
+       begin
+        FHandles[hi].h:=0;
+        FHandles[hi].g:=-1;
+        FHandles[hi].p:='';
+       end;
+end;
+
+procedure TfrmSideSwitchMain.DropDown;
+var
+  gi,hi,i:integer;
+begin
+  if FHotGroup=-1 then
+   begin
+    //add to a group
+    frmExList.lblDisplay.Caption:='(add to a group:)';
+    //UpdateLastKnownPaths;?
+
+    for gi:=0 to FGroupsIndex-1 do
+      SetLabel(gi,0,GroupName(gi,0));
+    SetLabel(FGroupsIndex,0,'(new group)');
+    frmExList.Height:=DisplaySlotY*(FGroupsIndex+2);
+
+   end
+  else
+   begin
+    //list group
+
+    i:=0;
+    for hi:=0 to FHandlesIndex-1 do
+      if FHandles[hi].g=FHotGroup then
+       begin
+        SetLabel(i,hi,FHandles[hi].p);
+        inc(i);
+       end;
+    frmExList.Height:=DisplaySlotY*(i+1);
+
+    //TODO: '(drop from group)'? '(move to group)'?
+
+   end;
+  FHotDropped:=true;
+  tiExGroup.Enabled:=true;
+  FDropTimeout:=0;
+end;
+
+procedure TfrmSideSwitchMain.Removegroup1Click(Sender: TObject);
+var
+  hi:integer;
+begin
+  //assert FDropGroup<>-1
+  if MessageBox(GetDesktopWindow,'Are you sure to remove the group and release the windows?',
+    'SideSwitch',MB_OKCANCEL or MB_ICONQUESTION)=idOk then
+   begin
+    for hi:=0 to FHandlesIndex-1 do
+      if FHandles[hi].g=FDropGroup then
+       begin
+        FHandles[hi].h:=0;
+        FHandles[hi].g:=-1;
+        FHandles[hi].p:='';
+       end;
+    //FGroups[FHotGroup].?
+
+    if FDropGroup=FGroupsIndex-1 then dec(FGroupsIndex);
+    //TODO: else move the others up (or mark group-slot as 'free')
+
+   end;
+  FHotHandle:=0;//force update
+  PostMessage(Handle,WM_DetectSwitch,0,0);
+end;
+
+procedure TfrmSideSwitchMain.Removewindowfromgroup1Click(Sender: TObject);
+var
+  hi:integer;
+begin
+  //assert FHotHandle<>0
+  hi:=LookupHandle(FHotHandle);
+  if hi<FHandlesIndex then
+   begin
+    FHandles[hi].h:=0;
+    FHandles[hi].g:=-1;
+    FHandles[hi].p:='';
+    FHotHandle:=0;//force update
+    PostMessage(Handle,WM_DetectSwitch,0,0);
+   end;
+end;
+
+procedure TfrmSideSwitchMain.ResetDropDown(AllowAutoDrop: boolean);
+begin
+  frmExList.Height:=DisplaySlotY;
+  FHotDropped:=false;
+  tiExGroup.Enabled:=false;
+  FDropAuto:=AllowAutoDrop;
+end;
+
+procedure TfrmSideSwitchMain.WMDetectSwitch(var Msg: TMessage);
+begin
+  DetectSwitch(GetForegroundWindow);
+end;
+
+procedure TfrmSideSwitchMain.Updategroupwindowposition1Click(Sender: TObject);
+var
+  hi,gi:integer;
+begin
+  //assert FHotHandle<>0
+  hi:=LookupHandle(FHotHandle);
+  if hi<FHandlesIndex then gi:=FHandles[hi].g else gi:=-1;
+  if gi<>-1 then
+    Win32Check(GetWindowPlacement(FHotHandle,@FGroups[gi].wp));
 end;
 
 end.
